@@ -15,7 +15,7 @@ from .analytics import (
 from .analytics import (
     get_productivity_summary_for_time_range as get_productivity_summary_for_time_range_impl,
 )
-from .api import create_api_client
+from .api import MarvinFullAccessError, MarvinNotFoundError, create_api_client
 from .projects import (
     create_project_with_tasks as create_project_impl,
 )
@@ -31,9 +31,18 @@ from .tasks import (
     get_child_tasks_recursive,
 )
 from .tool_converter import (
+    create_action_response,
     create_error_response,
     create_simple_response,
     create_task_response,
+)
+from .writes import (
+    build_category_update_fields,
+    build_project_update_fields,
+    build_task_update_fields,
+    delete_item_flow,
+    update_item_flow,
+    update_task_flow,
 )
 
 # Initialize logger
@@ -395,6 +404,452 @@ async def mark_task_done(
     except Exception as e:
         logger.exception("Failed to mark task %s as done", item_id)
         return create_error_response(e, "/markDone", debug, start_time)
+
+
+@mcp.tool()
+async def get_item_by_id(item_id: str, debug: bool = False) -> StandardResponse:
+    """Get a task, a project, or a category by its exact ID.
+
+    This tool needs the full access token (AMAZING_MARVIN_FULL_ACCESS_TOKEN).
+    Use this tool to see the current data of an item before you update or
+    delete the item.
+
+    Args:
+        item_id: ID of the item
+    """
+    start_time = time.time()
+    try:
+        api_client = create_api_client()
+        item = api_client.get_task(item_id)
+
+        return create_simple_response(
+            data={"item": item},
+            summary_text=f"Retrieved item '{item.get('title', item_id)}'",
+            api_endpoint="/doc",
+            api_calls_made=1,
+            debug=debug,
+            start_time=start_time,
+        )
+    except Exception as e:
+        logger.exception("Failed to get item %s", item_id)
+        return create_error_response(e, "/doc", debug, start_time)
+
+
+@mcp.tool()
+async def update_task(
+    task_id: str,
+    title: str | None = None,
+    note: str | None = None,
+    due_date: str | None = None,
+    scheduled_date: str | None = None,
+    parent_id: str | None = None,
+    priority: str | int | None = None,
+    done: bool | None = None,
+    label_ids: list[str] | None = None,
+    additional_fields: dict[str, Any] | None = None,
+    debug: bool = False,
+) -> StandardResponse:
+    """Update a task. Give only the fields that change.
+
+    This tool needs the full access token (AMAZING_MARVIN_FULL_ACCESS_TOKEN).
+    To complete a task, use mark_task_done. This tool cannot complete a
+    task. Use done=false only to un-complete a task.
+
+    Args:
+        task_id: ID of the task
+        title: New title
+        note: New note. Give an empty string to clear the note
+        due_date: New due date, format YYYY-MM-DD. Give "none" to remove the due date
+        scheduled_date: New schedule date, format YYYY-MM-DD. Give "unassigned" to unschedule the task
+        parent_id: ID of the new parent project or category. Give "unassigned" to move the task to the Inbox
+        priority: New priority: "p1", "p2", "p3", "low", "none", or a number from -1 to 3.
+            (3 = P1, 2 = P2, 1 = P3, -1 = Low priority, 0 = no priority.)
+        done: Set to false to un-complete a task. The tool also clears the done
+            date (doneAt). The tool refuses done=true. Use mark_task_done to
+            complete a task
+        label_ids: New label IDs. This list replaces the old labels
+        additional_fields: Advanced use. Raw Marvin fields to set, for example "isFrogged".
+            Marvin writes these fields exactly as given. Wrong data can break Marvin.
+    """
+    start_time = time.time()
+    try:
+        fields = build_task_update_fields(
+            title=title,
+            note=note,
+            due_date=due_date,
+            scheduled_date=scheduled_date,
+            parent_id=parent_id,
+            priority=priority,
+            done=done,
+            label_ids=label_ids,
+            additional_fields=additional_fields,
+        )
+        api_client = create_api_client()
+        updated_task = update_task_flow(api_client, task_id, fields)
+
+        return create_action_response(
+            data={"updated": True, "task_id": task_id, "updated_task": updated_task},
+            summary_text=f"Updated task '{updated_task.get('title', task_id)}'",
+            api_endpoint="/doc/update",
+            api_calls_made=1,
+            debug=debug,
+            start_time=start_time,
+        )
+    except (ValueError, MarvinFullAccessError) as e:
+        return create_action_response(
+            data={"updated": False, "task_id": task_id, "error": str(e)},
+            summary_text=f"Task not updated: {e}",
+            api_endpoint="/doc/update",
+            success=False,
+            api_calls_made=0,
+            debug=debug,
+            start_time=start_time,
+        )
+    except Exception as e:
+        logger.exception("Failed to update task %s", task_id)
+        return create_error_response(e, "/doc/update", debug, start_time)
+
+
+@mcp.tool()
+async def update_project(
+    project_id: str,
+    title: str | None = None,
+    note: str | None = None,
+    priority: str | None = None,
+    due_date: str | None = None,
+    scheduled_date: str | None = None,
+    parent_id: str | None = None,
+    done: bool | None = None,
+    additional_fields: dict[str, Any] | None = None,
+    debug: bool = False,
+) -> StandardResponse:
+    """Update a project. Give only the fields that change.
+
+    This tool needs the full access token (AMAZING_MARVIN_FULL_ACCESS_TOKEN).
+    Use update_category for categories. A category has no priority, due date,
+    or schedule date.
+
+    Args:
+        project_id: ID of the project
+        title: New title
+        note: New note. Give an empty string to clear the note
+        priority: New priority: "low" (P3), "mid" (P2), "high" (P1), or "none" to remove the priority
+        due_date: New due date, format YYYY-MM-DD. Give "none" to remove the due date
+        scheduled_date: New schedule date, format YYYY-MM-DD. Give "unassigned" to unschedule the project
+        parent_id: ID of the new parent project or category. Give "root" for a top-level
+            project, or "unassigned" to remove the parent
+        done: Set to true to mark the project done. Set to false to open it again.
+            The tool also sets or clears the done date (doneAt)
+        additional_fields: Advanced use. Raw Marvin fields to set.
+            Marvin writes these fields exactly as given. Wrong data can break Marvin.
+    """
+    start_time = time.time()
+    try:
+        fields = build_project_update_fields(
+            title=title,
+            note=note,
+            priority=priority,
+            due_date=due_date,
+            scheduled_date=scheduled_date,
+            parent_id=parent_id,
+            done=done,
+            additional_fields=additional_fields,
+        )
+        api_client = create_api_client()
+        updated_project = update_item_flow(api_client, project_id, fields)
+
+        return create_action_response(
+            data={
+                "updated": True,
+                "project_id": project_id,
+                "updated_project": updated_project,
+            },
+            summary_text=f"Updated project '{updated_project.get('title', project_id)}'",
+            api_endpoint="/doc/update",
+            api_calls_made=1,
+            debug=debug,
+            start_time=start_time,
+        )
+    except (ValueError, MarvinFullAccessError) as e:
+        return create_action_response(
+            data={"updated": False, "project_id": project_id, "error": str(e)},
+            summary_text=f"Project not updated: {e}",
+            api_endpoint="/doc/update",
+            success=False,
+            api_calls_made=0,
+            debug=debug,
+            start_time=start_time,
+        )
+    except Exception as e:
+        logger.exception("Failed to update project %s", project_id)
+        return create_error_response(e, "/doc/update", debug, start_time)
+
+
+@mcp.tool()
+async def update_category(
+    category_id: str,
+    title: str | None = None,
+    note: str | None = None,
+    color: str | None = None,
+    icon: str | None = None,
+    parent_id: str | None = None,
+    additional_fields: dict[str, Any] | None = None,
+    debug: bool = False,
+) -> StandardResponse:
+    """Update a category or a sub-category. Give only the fields that change.
+
+    This tool needs the full access token (AMAZING_MARVIN_FULL_ACCESS_TOKEN).
+    Use update_project for projects. A project can have a priority, a due
+    date, and a schedule date.
+
+    Args:
+        category_id: ID of the category
+        title: New title
+        note: New note. Give an empty string to clear the note
+        color: New color, format #rrggbb
+        icon: New icon name
+        parent_id: ID of the new parent category. Give "root" for a top-level category
+        additional_fields: Advanced use. Raw Marvin fields to set.
+            Marvin writes these fields exactly as given. Wrong data can break Marvin.
+    """
+    start_time = time.time()
+    try:
+        fields = build_category_update_fields(
+            title=title,
+            note=note,
+            color=color,
+            icon=icon,
+            parent_id=parent_id,
+            additional_fields=additional_fields,
+        )
+        api_client = create_api_client()
+        updated_category = update_item_flow(api_client, category_id, fields)
+
+        return create_action_response(
+            data={
+                "updated": True,
+                "category_id": category_id,
+                "updated_category": updated_category,
+            },
+            summary_text=f"Updated category '{updated_category.get('title', category_id)}'",
+            api_endpoint="/doc/update",
+            api_calls_made=1,
+            debug=debug,
+            start_time=start_time,
+        )
+    except (ValueError, MarvinFullAccessError) as e:
+        return create_action_response(
+            data={"updated": False, "category_id": category_id, "error": str(e)},
+            summary_text=f"Category not updated: {e}",
+            api_endpoint="/doc/update",
+            success=False,
+            api_calls_made=0,
+            debug=debug,
+            start_time=start_time,
+        )
+    except Exception as e:
+        logger.exception("Failed to update category %s", category_id)
+        return create_error_response(e, "/doc/update", debug, start_time)
+
+
+@mcp.tool()
+async def delete_task(
+    task_id: str, confirm: bool = False, debug: bool = False
+) -> StandardResponse:
+    """Delete a task from Amazing Marvin.
+
+    This tool needs the full access token (AMAZING_MARVIN_FULL_ACCESS_TOKEN).
+    Marvin has no Trash for API deletes. The response holds a copy of the
+    task data, so you keep the data for a manual undo.
+    The tool does nothing while confirm is false. Set confirm to true to
+    permit the delete. Ask the user first.
+
+    Args:
+        task_id: ID of the task
+        confirm: Set to true to permit the delete
+    """
+    start_time = time.time()
+    if not confirm:
+        return create_action_response(
+            data={"deleted": False, "task_id": task_id, "confirm_required": True},
+            summary_text="Task not deleted. Set confirm to true to delete this task.",
+            api_endpoint="/doc/delete",
+            success=False,
+            api_calls_made=0,
+            debug=debug,
+            start_time=start_time,
+        )
+    try:
+        api_client = create_api_client()
+        result = delete_item_flow(api_client, task_id)
+
+        child_count = result.get("child_count")
+        if child_count:
+            result["warning"] = (
+                f"This task had {child_count} child items. These items move to the Inbox when Marvin opens."
+            )
+
+        return create_action_response(
+            data=result,
+            summary_text=f"Deleted task '{result['deleted_item'].get('title', task_id)}'",
+            api_endpoint="/doc/delete",
+            api_calls_made=2 + (1 if child_count is not None else 0),
+            debug=debug,
+            start_time=start_time,
+        )
+    except (MarvinFullAccessError, MarvinNotFoundError) as e:
+        return create_action_response(
+            data={"deleted": False, "task_id": task_id, "error": str(e)},
+            summary_text=f"Task not deleted: {e}",
+            api_endpoint="/doc/delete",
+            success=False,
+            api_calls_made=1,
+            debug=debug,
+            start_time=start_time,
+        )
+    except Exception as e:
+        logger.exception("Failed to delete task %s", task_id)
+        return create_error_response(e, "/doc/delete", debug, start_time)
+
+
+@mcp.tool()
+async def delete_project(
+    project_id: str, confirm: bool = False, debug: bool = False
+) -> StandardResponse:
+    """Delete a project from Amazing Marvin.
+
+    This tool needs the full access token (AMAZING_MARVIN_FULL_ACCESS_TOKEN).
+    Marvin has no Trash for API deletes. The response holds a copy of the
+    project data, so you keep the data for a manual undo.
+    The tool refuses the delete while the project has open child items.
+    The refusal lists the child items. Complete, move, or delete the
+    child items first. Then delete again.
+    The tool does nothing while confirm is false. Set confirm to true to
+    permit the delete. Ask the user first.
+
+    Args:
+        project_id: ID of the project
+        confirm: Set to true to permit the delete
+    """
+    start_time = time.time()
+    if not confirm:
+        return create_action_response(
+            data={"deleted": False, "project_id": project_id, "confirm_required": True},
+            summary_text="Project not deleted. Set confirm to true to delete this project.",
+            api_endpoint="/doc/delete",
+            success=False,
+            api_calls_made=0,
+            debug=debug,
+            start_time=start_time,
+        )
+    try:
+        api_client = create_api_client()
+        result = delete_item_flow(api_client, project_id, require_empty=True)
+
+        if not result.get("deleted"):
+            return create_action_response(
+                data=result,
+                summary_text=result.get("message", "Project not deleted."),
+                api_endpoint="/doc/delete",
+                success=False,
+                api_calls_made=2,
+                debug=debug,
+                start_time=start_time,
+            )
+
+        return create_action_response(
+            data=result,
+            summary_text=f"Deleted project '{result['deleted_item'].get('title', project_id)}'",
+            api_endpoint="/doc/delete",
+            api_calls_made=3,
+            debug=debug,
+            start_time=start_time,
+        )
+    except (MarvinFullAccessError, MarvinNotFoundError) as e:
+        return create_action_response(
+            data={"deleted": False, "project_id": project_id, "error": str(e)},
+            summary_text=f"Project not deleted: {e}",
+            api_endpoint="/doc/delete",
+            success=False,
+            api_calls_made=1,
+            debug=debug,
+            start_time=start_time,
+        )
+    except Exception as e:
+        logger.exception("Failed to delete project %s", project_id)
+        return create_error_response(e, "/doc/delete", debug, start_time)
+
+
+@mcp.tool()
+async def delete_category(
+    category_id: str, confirm: bool = False, debug: bool = False
+) -> StandardResponse:
+    """Delete a category from Amazing Marvin.
+
+    This tool needs the full access token (AMAZING_MARVIN_FULL_ACCESS_TOKEN).
+    Marvin has no Trash for API deletes. The response holds a copy of the
+    category data, so you keep the data for a manual undo.
+    The tool refuses the delete while the category has open child items.
+    The refusal lists the child items. Complete, move, or delete the
+    child items first. Then delete again.
+    The tool does nothing while confirm is false. Set confirm to true to
+    permit the delete. Ask the user first.
+
+    Args:
+        category_id: ID of the category
+        confirm: Set to true to permit the delete
+    """
+    start_time = time.time()
+    if not confirm:
+        return create_action_response(
+            data={
+                "deleted": False,
+                "category_id": category_id,
+                "confirm_required": True,
+            },
+            summary_text="Category not deleted. Set confirm to true to delete this category.",
+            api_endpoint="/doc/delete",
+            success=False,
+            api_calls_made=0,
+            debug=debug,
+            start_time=start_time,
+        )
+    try:
+        api_client = create_api_client()
+        result = delete_item_flow(api_client, category_id, require_empty=True)
+
+        if not result.get("deleted"):
+            return create_action_response(
+                data=result,
+                summary_text=result.get("message", "Category not deleted."),
+                api_endpoint="/doc/delete",
+                success=False,
+                api_calls_made=2,
+                debug=debug,
+                start_time=start_time,
+            )
+
+        return create_action_response(
+            data=result,
+            summary_text=f"Deleted category '{result['deleted_item'].get('title', category_id)}'",
+            api_endpoint="/doc/delete",
+            api_calls_made=3,
+            debug=debug,
+            start_time=start_time,
+        )
+    except (MarvinFullAccessError, MarvinNotFoundError) as e:
+        return create_action_response(
+            data={"deleted": False, "category_id": category_id, "error": str(e)},
+            summary_text=f"Category not deleted: {e}",
+            api_endpoint="/doc/delete",
+            success=False,
+            api_calls_made=1,
+            debug=debug,
+            start_time=start_time,
+        )
+    except Exception as e:
+        logger.exception("Failed to delete category %s", category_id)
+        return create_error_response(e, "/doc/delete", debug, start_time)
 
 
 @mcp.tool()
