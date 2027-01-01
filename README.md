@@ -209,6 +209,53 @@ Add to your VS Code MCP configuration:
 ```
 </details>
 
+## ⚙️ Configuration
+
+The MCP needs one setting, and accepts one optional setting.
+
+**Required:**
+
+| Setting | How to get it |
+|---|---|
+| `AMAZING_MARVIN_API_KEY` | Open Amazing Marvin → Settings → API. Enable the API and copy the API token. |
+
+**Optional — edit and delete tools:**
+
+| Setting | How to get it |
+|---|---|
+| `AMAZING_MARVIN_FULL_ACCESS_TOKEN` | On the same API settings page, copy the full access token. |
+
+Set `AMAZING_MARVIN_FULL_ACCESS_TOKEN` only when you want the edit and delete tools. These tools are:
+
+- `get_item_by_id()` — Read a task, a project, or a category by exact ID
+- `update_task()`, `update_project()`, `update_category()` — Change item data
+- `delete_task()`, `delete_project()`, `delete_category()` — Remove items
+
+Safety notes for these tools:
+
+- The delete tools need `confirm=true`. They do nothing while `confirm` is false.
+- `delete_project()` and `delete_category()` refuse while the item has open child items. The refusal lists the child items. Complete, move, or delete the child items first.
+- `update_task()` cannot complete a task. Use `mark_task_done()`.
+- Marvin has no Trash for API deletes. Each delete response holds a copy of the item data, so you keep the data for a manual undo.
+- Marvin writes exactly what the tools send. The tools check the common fields before they send data.
+
+Example config with both settings:
+
+```json
+{
+  "mcpServers": {
+    "amazing-marvin": {
+      "command": "python",
+      "args": ["-m", "amazing_marvin_mcp"],
+      "env": {
+        "AMAZING_MARVIN_API_KEY": "your-api-key-here",
+        "AMAZING_MARVIN_FULL_ACCESS_TOKEN": "your-full-access-token-here"
+      }
+    }
+  }
+}
+```
+
 ## 💡 Usage Examples
 
 The MCP provides specific tools that your AI can use. Simply ask your AI to help with productivity tasks and it will use the appropriate tools:
@@ -222,6 +269,10 @@ The MCP provides specific tools that your AI can use. Simply ask your AI to help
 | *"Create a new task for X"* | `create_task()` |
 | *"Mark task Y as done"* | `mark_task_done()` |
 | *"Start tracking time on this"* | `start_time_tracking()` |
+| *"Change the due date of my task to Friday"* | `update_task()` |
+| *"Move this task to my Website project"* | `update_task()` |
+| *"Delete the task I made by mistake"* | `delete_task()` with `confirm=true` |
+| *"Rename my project and set high priority"* | `update_project()` |
 
 ### 📁 How it understands your setup
 
@@ -326,8 +377,10 @@ Yes, if you ask it to! Your AI can:
 - ✅ Mark tasks as done
 - ✅ Start and stop time tracking
 - ✅ Organize tasks in batches
+- ✅ Edit tasks, projects, and categories (needs the full access token)
+- ✅ Delete tasks, projects, and categories (needs the full access token and `confirm=true`)
 
-Don't worry - it only makes changes when you specifically ask it to.
+Don't worry - it only makes changes when you specifically ask it to. The delete tools need `confirm=true`, and each delete response holds a copy of the deleted item data.
 </details>
 
 <details>
@@ -358,23 +411,21 @@ Yes! The MCP can find and display completed tasks in several ways:
 <details>
 <summary><strong>What can't the MCP do?</strong></summary>
 
+**✅ Now included (needs the full access token, see Configuration):**
+- ✅ Edit tasks, projects, and categories
+- ✅ Delete tasks, projects, and categories (needs `confirm=true`)
+
 **🚫 Cannot Delete or Remove:**
-- ❌ Delete tasks (requires special API permissions)
-- ❌ Delete projects or categories
 - ❌ Remove labels or goals
 - ❌ Clear time tracking history
 
 **📝 Cannot Edit:**
-- ❌ Modify existing task content (title, notes, due dates)
-- ❌ Move tasks between projects
-- ❌ Change task priorities or labels
-- ❌ Update project settings
+- ❌ Advanced Amazing Marvin features (strategies, rewards setup)
 
 **📚 Limited Access:**
 - ❌ Full historical completed task archive
 - ❌ Detailed time tracking reports (only basic tracking)
 - ❌ Private notes or sensitive data
-- ❌ Advanced Amazing Marvin features (strategies, rewards setup)
 
 For these operations, use the Amazing Marvin app directly.
 </details>
@@ -405,6 +456,9 @@ export AMAZING_MARVIN_API_KEY="your-api-key-here"
 **Option B: Create a `.env` file**
 ```env
 AMAZING_MARVIN_API_KEY=your-api-key-here
+
+# Optional: only for the edit and delete tools
+AMAZING_MARVIN_FULL_ACCESS_TOKEN=your-full-access-token-here
 ```
 
 ### 🧪 Testing
@@ -413,6 +467,8 @@ pytest tests/ -v
 ```
 
 **⚠️ Note**: Tests create temporary items in your Amazing Marvin account with `[TEST]` prefixes. These may need manual cleanup due to API limitations.
+
+The write-operation tests also need both tokens. These tests skip when a token is missing.
 
 ### 📋 Code Quality
 ```bash
@@ -427,7 +483,7 @@ pytest tests/        # Tests
 ```
 
 ### 🔄 Available Tools
-The MCP provides 28 comprehensive tools to AI assistants:
+The MCP provides 35 comprehensive tools to AI assistants:
 
 **📖 Read Operations:**
 - `get_daily_productivity_overview()` - **PRIMARY** comprehensive daily view (today's tasks, overdue, completed, planning insights)
@@ -492,6 +548,55 @@ The MCP provides 28 comprehensive tools to AI assistants:
     date: str
   )` - Claim kudos points
 - `get_kudos_info()` - Get reward system and kudos information
+
+**✏️ Edit & Delete Operations (need the full access token):**
+- `get_item_by_id(
+    item_id: str
+  )` - Read a task, a project, or a category by exact ID
+- `update_task(
+    task_id: str,
+    title: str = None,
+    note: str = None,
+    due_date: str = None,
+    scheduled_date: str = None,
+    parent_id: str = None,
+    priority: str = None,
+    done: bool = None,
+    label_ids: list[str] = None,
+    additional_fields: dict = None
+  )` - Change task data. Give only the fields that change
+- `update_project(
+    project_id: str,
+    title: str = None,
+    note: str = None,
+    priority: str = None,
+    due_date: str = None,
+    scheduled_date: str = None,
+    parent_id: str = None,
+    done: bool = None,
+    additional_fields: dict = None
+  )` - Change project data
+- `update_category(
+    category_id: str,
+    title: str = None,
+    note: str = None,
+    color: str = None,
+    icon: str = None,
+    parent_id: str = None,
+    additional_fields: dict = None
+  )` - Change category data
+- `delete_task(
+    task_id: str,
+    confirm: bool = False
+  )` - Delete a task. Needs `confirm=true`. The response holds a copy of the task data
+- `delete_project(
+    project_id: str,
+    confirm: bool = False
+  )` - Delete a project. Needs `confirm=true`. The tool refuses while the project has open child items
+- `delete_category(
+    category_id: str,
+    confirm: bool = False
+  )` - Delete a category. Needs `confirm=true`. The tool refuses while the category has open child items
 
 **🔧 Utility Operations:**
 - `test_api_connection()` - Verify API connectivity

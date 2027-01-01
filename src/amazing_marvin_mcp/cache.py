@@ -78,6 +78,11 @@ class DoneItemsCache:
             "total_cached_items": sum(len(items) for items in self._cache.values()),
         }
 
+    def clear(self) -> None:
+        """Remove all cached data."""
+        self._cache.clear()
+        self._expiry.clear()
+
 
 # Global cache instance for completed items
 done_items_cache = DoneItemsCache()

@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Any
 
 import requests
@@ -8,23 +9,62 @@ from .config import get_settings
 logger = logging.getLogger(__name__)
 
 
+class MarvinFullAccessError(Exception):
+    """Raised when an operation needs a full access token, but the token is not set."""
+
+
+class MarvinNotFoundError(Exception):
+    """Raised when Marvin has no item with the given ID."""
+
+
+def build_setters(fields: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build the setters for the /doc/update endpoint.
+
+    Marvin needs one setter per field. Each setter has a "key" and a "val".
+    This function also writes "fieldUpdates.<field>" and "updatedAt" with
+    the current time. Marvin uses these fields for conflict resolution and
+    for correct display.
+
+    Args:
+        fields: The fields to set. Marvin writes each value exactly as given
+
+    Returns:
+        The setters for the /doc/update endpoint. The list is empty when
+        the fields dict is empty
+    """
+    now_ms = int(time.time() * 1000)
+    setters: list[dict[str, Any]] = []
+    for key, val in fields.items():
+        setters.append({"key": key, "val": val})
+        setters.append({"key": f"fieldUpdates.{key}", "val": now_ms})
+    if fields:
+        setters.append({"key": "updatedAt", "val": now_ms})
+    return setters
+
+
 def create_api_client() -> "MarvinAPIClient":
     """Create API client with settings."""
     settings = get_settings()
-    return MarvinAPIClient(api_key=settings.amazing_marvin_api_key)
+    return MarvinAPIClient(
+        api_key=settings.amazing_marvin_api_key,
+        full_access_token=settings.amazing_marvin_full_access_token,
+    )
 
 
 class MarvinAPIClient:
     """API client for Amazing Marvin"""
 
-    def __init__(self, api_key: str):
+    def __init__(self, api_key: str, full_access_token: str | None = None):
         """
-        Initialize the API client with the API key
+        Initialize the API client with the API key.
 
         Args:
             api_key: Amazing Marvin API key
+            full_access_token: Amazing Marvin full access token. The edit,
+                delete, and read-by-ID operations need this token
         """
         self.api_key = api_key
+        self.full_access_token = full_access_token
         self.base_url = "https://serv.amazingmarvin.com/api"  # Removed v1 from URL
         self.headers = {"X-API-Token": api_key}
 
@@ -62,6 +102,55 @@ class MarvinAPIClient:
             logger.exception("Request error")
             raise
 
+    def _full_access_headers(self) -> dict[str, str]:
+        """Return the headers for the full access API.
+
+        Raises:
+            MarvinFullAccessError: When no full access token is set
+        """
+        if not self.full_access_token:
+            raise MarvinFullAccessError(
+                "This operation needs the full access token. "
+                "Set AMAZING_MARVIN_FULL_ACCESS_TOKEN in your environment, "
+                "then try again."
+            )
+        return {"X-Full-Access-Token": self.full_access_token}
+
+    def _make_full_access_request(
+        self,
+        method: str,
+        endpoint: str,
+        data: dict | None = None,
+        params: dict | None = None,
+    ) -> Any:
+        """Make a request to the full access API."""
+        url = f"{self.base_url}{endpoint}"
+        headers = self._full_access_headers()
+        logger.debug("Making %s request to %s", method, url)
+
+        try:
+            if method.lower() == "get":
+                response = requests.get(url, headers=headers, params=params)
+            elif method.lower() == "post":
+                response = requests.post(url, headers=headers, json=data)
+            else:
+                raise ValueError(f"Unsupported HTTP method: {method}")
+
+            response.raise_for_status()
+
+            # Handle 204 No Content responses
+            no_content_status = 204
+            if response.status_code == no_content_status or not response.content:
+                return {}
+
+            return response.json()
+        except requests.exceptions.HTTPError:
+            logger.exception("HTTP error")
+            raise
+        except requests.exceptions.RequestException:
+            logger.exception("Request error")
+            raise
+
     def get_tasks(self, date: str | None = None) -> list[dict]:
         """Get all tasks and projects (use /todayItems or /dueItems for scheduled/due, or /children for subtasks)"""
         # The Marvin API does not provide a /tasks endpoint. Use /todayItems for scheduled items, /dueItems for due, or /children for subtasks.
@@ -71,11 +160,8 @@ class MarvinAPIClient:
         return self._make_request("get", endpoint)
 
     def get_task(self, task_id: str) -> dict:
-        """Get a specific task or project by ID (requires full access token, not supported by default API token)"""
-        # The Marvin API does not provide a direct /tasks/{id} endpoint. Use /api/doc?id=... with full access token for arbitrary docs.
-        raise NotImplementedError(
-            "Direct task lookup by ID is not supported with the standard API token. Use /api/doc?id=... with full access token."
-        )
+        """Get a task, a project, or a category by ID. This needs the full access token."""
+        return self.get_doc(task_id)
 
     def get_projects(self) -> list[dict]:
         """
@@ -222,13 +308,82 @@ class MarvinAPIClient:
         return self._make_request("post", "/addProject", data=project_data)
 
     def update_task(self, task_id: str, task_data: dict) -> dict:
-        """Update a task (requires full access token and /api/doc/update)"""
-        raise NotImplementedError(
-            "Task update is not supported with the standard API token. Use /api/doc/update with full access token."
-        )
+        """Update a task. This needs the full access token.
+
+        Marvin writes each field exactly as given. It does not check dates,
+        numbers, or types. Wrong data can make Marvin fail.
+
+        Args:
+            task_id: ID of the task to update
+            task_data: The fields to set. Each key is a Marvin field name
+
+        Returns:
+            The updated task document
+        """
+        return self.update_doc(task_id, build_setters(task_data))
 
     def delete_task(self, task_id: str) -> dict:
-        """Delete a task (requires full access token and /api/doc/delete)"""
-        raise NotImplementedError(
-            "Task deletion is not supported with the standard API token. Use /api/doc/delete with full access token."
+        """Delete a task. This needs the full access token.
+
+        Marvin has no Trash for API deletes. Read the task with get_task
+        first when you want a copy of the data.
+
+        Args:
+            task_id: ID of the task to delete
+
+        Returns:
+            The delete response. The response body can be empty
+        """
+        return self.delete_doc(task_id)
+
+    def get_doc(self, doc_id: str) -> dict:
+        """Get a document by ID. This needs the full access token.
+
+        The document can be a task, a project, or a category. Marvin
+        returns 200 also when the document does not exist. The body then
+        holds an "error" field.
+
+        Raises:
+            MarvinFullAccessError: When no full access token is set
+            MarvinNotFoundError: When Marvin has no document with this ID
+
+        Returns:
+            The document
+        """
+        result = self._make_full_access_request("get", "/doc", params={"id": doc_id})
+        if isinstance(result, dict) and result.get("error"):
+            raise MarvinNotFoundError(
+                f"Marvin has no item with ID '{doc_id}' "
+                f"(error: {result.get('error')}, reason: {result.get('reason')})."
+            )
+        return result
+
+    def update_doc(self, doc_id: str, setters: list[dict[str, Any]]) -> dict:
+        """Update a document. This needs the full access token.
+
+        Args:
+            doc_id: ID of the document to update
+            setters: The setters for the /doc/update endpoint. Use
+                build_setters to make the setters from a fields dict
+
+        Returns:
+            The updated document
+        """
+        return self._make_full_access_request(
+            "post", "/doc/update", data={"itemId": doc_id, "setters": setters}
+        )
+
+    def delete_doc(self, doc_id: str) -> dict:
+        """Delete a document. This needs the full access token.
+
+        Marvin has no Trash for API deletes.
+
+        Args:
+            doc_id: ID of the document to delete
+
+        Returns:
+            The delete response. The response body can be empty
+        """
+        return self._make_full_access_request(
+            "post", "/doc/delete", data={"itemId": doc_id}
         )
