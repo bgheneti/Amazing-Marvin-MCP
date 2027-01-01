@@ -30,6 +30,8 @@ class CleanTask:
 
     # Reference primitives
     parent_id: str | None = None
+    # Ancestor titles, outermost first, e.g. "Life area > Work > Website"
+    category_path: str | None = None
     parent: Reference | None = None
     project: Reference | None = None
     category: Reference | None = None
