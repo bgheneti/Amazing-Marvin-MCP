@@ -1,10 +1,13 @@
 import logging
 import os
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from fastmcp import FastMCP
+from fastmcp.server.transforms import Transform
+from fastmcp.tools import Tool
 
 from .analytics import (
     get_completed_tasks as get_completed_tasks_impl,
@@ -48,8 +51,25 @@ from .writes import (
 # Initialize logger
 logger = logging.getLogger(__name__)
 
+
+class NoOutputSchema(Transform):
+    """Omit outputSchema from the tools/list response (issue #11).
+
+    FastMCP derives an outputSchema from every tool's return annotation.
+    With every tool returning StandardResponse, these schemas dominate
+    the tools/list payload, and some MCP clients (Claude Desktop builds
+    from early 2026 among them) truncate or drop large listings. LLMs do
+    not need outputSchema to pick or call a tool, so the listing omits
+    it, while the tools keep returning their results unchanged.
+    """
+
+    async def list_tools(self, tools: Sequence[Tool]) -> Sequence[Tool]:
+        return [tool.model_copy(update={"output_schema": None}) for tool in tools]
+
+
 # Initialize MCP
 mcp: FastMCP = FastMCP(name="amazing-marvin-mcp")
+mcp.add_transform(NoOutputSchema())
 
 
 @mcp.tool()
