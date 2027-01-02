@@ -45,14 +45,7 @@ This connects your [Amazing Marvin](https://amazingmarvin.com/) productivity sys
 2. Enable the API and copy your token
 3. Keep this handy! 🔑
 
-### Step 2: Install
-**Easy way (Smithery):**
-```bash
-npx -y @smithery/cli mcp add @bgheneti/amazing-marvin-mcp --client claude
-```
-Paste the API key when prompted
-
-**Alternative (pip):**
+### Step 2: Install (pip):
 ```bash
 pip install amazing-marvin-mcp
 ```
@@ -125,13 +118,7 @@ docker run -e AMAZING_MARVIN_API_KEY="your-api-key-here" \
 - `1.0.1`, `1.0`, `1` - Specific version tags
 - `main` - Latest development build
 
-### Option 2: Smithery
-```bash
-npx -y @smithery/cli install @bgheneti/amazing-marvin-mcp --client claude
-```
-[Visit Smithery Registry](https://smithery.ai/server/@bgheneti/amazing-marvin-mcp) for other clients.
-
-### Option 3: Pip + Manual Config
+### Option 2: Pip + Manual Config
 
 **Why choose this option:**
 - ✅ Works with any MCP-compatible AI client
