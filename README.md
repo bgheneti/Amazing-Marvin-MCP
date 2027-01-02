@@ -45,7 +45,7 @@ This connects your [Amazing Marvin](https://amazingmarvin.com/) productivity sys
 2. Enable the API and copy your token
 3. Keep this handy! 🔑
 
-### Step 2: Install (pip):**
+### Step 2: Install (pip):
 ```bash
 pip install amazing-marvin-mcp
 ```
